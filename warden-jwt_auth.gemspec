@@ -24,6 +24,7 @@ Gem::Specification.new do |spec|
 
   spec.add_dependency 'dry-auto_inject', '>= 0.8', '< 2'
   spec.add_dependency 'dry-configurable', '>= 0.13', '< 2'
+  spec.add_dependency 'faraday', '>= 1', '< 3'
   spec.add_dependency 'jwt', '~> 2.1'
   spec.add_dependency 'warden', '~> 1.2'
   # for JWKS caching
