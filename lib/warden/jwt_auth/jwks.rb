@@ -47,23 +47,29 @@ module Warden
       # Known keys never reach here, so a slow or failed download cannot
       # reject them.
       def refetch(kid)
-        downloaded = fetch_jwks(trigger: 'unknown_kid') if claim_refetch_slot
-        Rails.cache.write(JWKS_CACHE_KEY, downloaded) if downloaded
+        attempted, downloaded = @refetch_mutex.synchronize { download_if_due }
         jwks = downloaded || cached
-        log_unknown_kid(kid, jwks_downloaded: !downloaded.nil?) unless kid_in?(jwks, kid)
+        log_unknown_kid(kid, jwks_downloaded: !downloaded.nil?) if attempted && kid && !kid_in?(jwks, kid)
         jwks
+      end
+
+      # Holds the lock while downloading, so requests with the same new kid
+      # wait for the download instead of being rejected.
+      def download_if_due
+        return [false, nil] unless refetch_due?
+
+        downloaded = fetch_jwks(trigger: 'unknown_kid')
+        Rails.cache.write(JWKS_CACHE_KEY, downloaded) if downloaded
+        [true, downloaded]
       end
 
       # Counts failed downloads too, so made-up kids cannot cause a download
       # per request.
-      def claim_refetch_slot
+      def refetch_due?
         now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        @refetch_mutex.synchronize do
-          return false if @last_refetch_at && now - @last_refetch_at < REFETCH_INTERVAL
+        return false if @last_refetch_at && now - @last_refetch_at < REFETCH_INTERVAL
 
-          @last_refetch_at = now
-        end
-        true
+        @last_refetch_at = now
       end
 
       def fetch_jwks(trigger:)
@@ -85,7 +91,7 @@ module Warden
       end
 
       def valid?(jwks)
-        jwks.is_a?(Hash) && jwks['keys'].is_a?(Array) && !jwks['keys'].empty?
+        jwks.is_a?(Hash) && jwks['keys'].is_a?(Array) && !jwks['keys'].empty? && jwks['keys'].all?(Hash)
       end
 
       def download_failed(trigger, reason, status: nil, exception: nil)

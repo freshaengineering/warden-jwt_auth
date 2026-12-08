@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'active_support'
 require 'active_support/cache'
+require 'timeout'
 
 describe Warden::JWTAuth::JWKS do
   include_context 'configuration'
@@ -34,6 +35,10 @@ describe Warden::JWTAuth::JWKS do
 
   def logger
     described_class.logger
+  end
+
+  def wait_until_blocked(thread)
+    Timeout.timeout(5) { Thread.pass until thread.status == 'sleep' }
   end
 
   before do
@@ -113,9 +118,9 @@ describe Warden::JWTAuth::JWKS do
       expect(logger).to have_received(:warn).with('JWT kid not in JWKS', kid: 'made-up', jwks_downloaded: true)
     end
 
-    it 'logs a kid rejected without a download' do
-      2.times { try_decode('made-up') }
-      expect(logger).to have_received(:warn).with('JWT kid not in JWKS', kid: 'made-up', jwks_downloaded: false)
+    it 'logs a rejected kid only when it caused a download' do
+      3.times { try_decode('made-up') }
+      expect(logger).to have_received(:warn).once
     end
 
     it 'cuts a long kid in the log' do
@@ -130,7 +135,8 @@ describe Warden::JWTAuth::JWKS do
       'times out' => [-> { raise Faraday::TimeoutError }, 'http_error'],
       'cannot connect' => [-> { raise Faraday::ConnectionFailed, 'refused' }, 'http_error'],
       'returns invalid JSON' => [[200, {}, '<html>'], 'invalid_json'],
-      'returns no keys' => [[200, {}, '{"keys":[]}'], 'no_keys']
+      'returns no keys' => [[200, {}, '{"keys":[]}'], 'no_keys'],
+      'returns keys that are not objects' => [[200, {}, '{"keys":[1]}'], 'no_keys']
     }.each do |failure, (response, reason)|
       context "because it #{failure}" do
         let(:server) { Fixtures::JWKSServer.new(ok('old-key'), response) }
@@ -175,6 +181,13 @@ describe Warden::JWTAuth::JWKS do
 
     it 'accepts known keys without waiting for it' do
       expect(decode('old-key')).to eq(Fixtures::JWKSServer::PAYLOAD)
+    end
+
+    it 'makes another request with the new kid wait for it' do
+      waiting = Thread.new { decode('new-key') }
+      wait_until_blocked(waiting)
+      slow.release
+      expect(waiting.value).to eq(Fixtures::JWKSServer::PAYLOAD)
     end
 
     it 'accepts the new key once it ends' do
